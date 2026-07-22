@@ -134,3 +134,52 @@ def delete_monitor(db: Session, monitor: Monitor) -> None:
     """
     db.delete(monitor)
     db.commit()
+
+
+def get_active_monitors(db: Session) -> list[Monitor]:
+    """Fetch all monitors that have ``is_active = True``.
+
+    Called by the check engine on every scheduler tick to get the full
+    list of monitors that need to be probed. Inactive monitors are never
+    returned here and will never be checked.
+
+    Args:
+        db: Active SQLAlchemy session (opened by the scheduler, not get_db).
+
+    Returns:
+        A list (possibly empty) of active Monitor ORM instances.
+    """
+    return db.query(Monitor).filter(Monitor.is_active.is_(True)).all()
+
+
+def update_check_result(
+    db: Session,
+    monitor: Monitor,
+    *,
+    status_code: Optional[int],
+    response_time_ms: Optional[float],
+    checked_at: datetime,
+) -> None:
+    """Write probe results back to a Monitor row after the check engine runs.
+
+    This is the only function that writes to the runtime columns
+    (``last_checked``, ``last_status_code``, ``last_response_time_ms``).
+    The user-facing CRUD endpoints never touch these fields.
+
+    Intentionally does NOT set ``updated_at`` — that column tracks
+    user-driven config changes, not automated health probes.
+
+    Args:
+        db: Active SQLAlchemy session (opened by the scheduler).
+        monitor: The ORM instance that was just probed.
+        status_code: The HTTP status code returned by the probe, or ``None``
+                     if the request failed before a response was received
+                     (e.g. DNS failure, connection refused, timeout).
+        response_time_ms: Round-trip time in milliseconds, or ``None`` on
+                          connection-level failure.
+        checked_at: UTC timestamp recorded immediately before the probe fired.
+    """
+    monitor.last_status_code = status_code
+    monitor.last_response_time_ms = response_time_ms
+    monitor.last_checked = checked_at
+    db.commit()
